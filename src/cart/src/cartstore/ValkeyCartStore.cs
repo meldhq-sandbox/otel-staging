@@ -157,7 +157,7 @@ public class ValkeyCartStore : ICartStore
                 {
                     UserId = userId
                 };
-                cart.Items.Add(new Oteldemo.CartItem { ProductId = productId, Quantity = quantity });
+                cart.Items.Add(new Oteldemo.CartItem { ProductId = productId, Quantity = CartLimits.ApplyAdd(0, quantity) });
             }
             else
             {
@@ -165,11 +165,11 @@ public class ValkeyCartStore : ICartStore
                 var existingItem = cart.Items.SingleOrDefault(i => i.ProductId == productId);
                 if (existingItem == null)
                 {
-                    cart.Items.Add(new Oteldemo.CartItem { ProductId = productId, Quantity = quantity });
+                    cart.Items.Add(new Oteldemo.CartItem { ProductId = productId, Quantity = CartLimits.ApplyAdd(0, quantity) });
                 }
                 else
                 {
-                    existingItem.Quantity += quantity;
+                    existingItem.Quantity = CartLimits.ApplyAdd(existingItem.Quantity, quantity);
                 }
             }
 

@@ -166,6 +166,54 @@ public class CartServiceTests
         Assert.Empty(cart.Items);
     }
 
+    [Theory]
+    [InlineData(0, 1, 1)]
+    [InlineData(9, 1, 10)]
+    [InlineData(10, 1, 10)]
+    [InlineData(5, 100, 10)]
+    [InlineData(0, 25, 10)]
+    [InlineData(12, 1, 12)]
+    [InlineData(10, -3, 7)]
+    public void ApplyAdd_ClampsToLimit(int existing, int add, int expected)
+    {
+        Assert.Equal(expected, CartLimits.ApplyAdd(existing, add));
+    }
+
+    [Fact]
+    public async Task AddItem_OverLimit_ClampedToTenPerProduct()
+    {
+        using var server = await _host.StartAsync(TestContext.Current.CancellationToken);
+        var httpClient = server.GetTestClient();
+        Assert.NotNull(httpClient.BaseAddress);
+
+        string userId = Guid.NewGuid().ToString();
+        var channel = GrpcChannel.ForAddress(httpClient.BaseAddress, new GrpcChannelOptions { HttpClient = httpClient });
+        var client = new CartServiceClient(channel);
+
+        AddItemRequest Add(string product, int qty) => new()
+        {
+            UserId = userId,
+            Item = new CartItem { ProductId = product, Quantity = qty }
+        };
+
+        // Repeat adds of one product stop at 10.
+        for (var i = 0; i < 4; i++)
+        {
+            await client.AddItemAsync(Add("A", 4), cancellationToken: TestContext.Current.CancellationToken);
+        }
+
+        // A single oversized add of a new product is clamped; the other product is unaffected.
+        await client.AddItemAsync(Add("B", 50), cancellationToken: TestContext.Current.CancellationToken);
+        await client.AddItemAsync(Add("C", 3), cancellationToken: TestContext.Current.CancellationToken);
+
+        var cart = await client.GetCartAsync(new GetCartRequest { UserId = userId }, cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal(10, cart.Items.Single(i => i.ProductId == "A").Quantity);
+        Assert.Equal(10, cart.Items.Single(i => i.ProductId == "B").Quantity);
+        Assert.Equal(3, cart.Items.Single(i => i.ProductId == "C").Quantity);
+
+        await client.EmptyCartAsync(new EmptyCartRequest { UserId = userId }, cancellationToken: TestContext.Current.CancellationToken);
+    }
+
     private sealed class InMemoryCartStore : ICartStore
     {
         private readonly ConcurrentDictionary<string, Cart> _carts = new();
@@ -181,18 +229,18 @@ public class CartServiceTests
                 new Cart
                 {
                     UserId = userId,
-                    Items = { new CartItem { ProductId = productId, Quantity = quantity } }
+                    Items = { new CartItem { ProductId = productId, Quantity = CartLimits.ApplyAdd(0, quantity) } }
                 },
                 (_, cart) =>
                 {
                     var item = cart.Items.SingleOrDefault(item => item.ProductId == productId);
                     if (item is null)
                     {
-                        cart.Items.Add(new CartItem { ProductId = productId, Quantity = quantity });
+                        cart.Items.Add(new CartItem { ProductId = productId, Quantity = CartLimits.ApplyAdd(0, quantity) });
                     }
                     else
                     {
-                        item.Quantity += quantity;
+                        item.Quantity = CartLimits.ApplyAdd(item.Quantity, quantity);
                     }
 
                     return cart;
