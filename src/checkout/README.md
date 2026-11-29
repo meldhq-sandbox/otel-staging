@@ -2,6 +2,8 @@
 
 This service provides checkout services for the application.
 
+Access test, safe to close.
+
 ## Local Build
 
 To build the service binary, run:
