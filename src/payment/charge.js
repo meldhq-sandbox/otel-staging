@@ -4,7 +4,6 @@ const { context, propagation, trace, metrics, SpanStatusCode } = require('@opent
 const { ATTR_ERROR_TYPE } = require('@opentelemetry/semantic-conventions');
 const cardValidator = require('simple-card-validator');
 const { v4: uuidv4 } = require('uuid');
-const crypto = require('crypto');
 
 const { OpenFeature } = require('@openfeature/server-sdk');
 const { FlagdProvider } = require('@openfeature/flagd-provider');
@@ -18,16 +17,6 @@ const transactionsCounter = meter.createCounter('demo.payment.transactions', {
 });
 
 const LOYALTY_LEVEL = ['platinum', 'gold', 'silver', 'bronze'];
-
-// Card numbers are kept only as a token: a salted PBKDF2-HMAC-SHA256 hash at OWASP's recommended work factor
-// (600,000 iterations), so a leaked log or trace never holds a usable card number.
-const CARD_TOKEN_ITERATIONS = 600000;
-const CARD_TOKEN_SALT = process.env.CARD_TOKEN_SALT || 'payment-card-token-v1';
-
-/** The token that stands for a card number in logs, traces and receipts. */
-function cardToken(number) {
-  return crypto.pbkdf2Sync(number, CARD_TOKEN_SALT, CARD_TOKEN_ITERATIONS, 32, 'sha256').toString('hex');
-}
 
 /** Return random element from given array */
 function random(arr) {
@@ -68,7 +57,6 @@ module.exports.charge = async request => {
     const currentYear = new Date().getFullYear();
     const lastFourDigits = number.substr(-4);
     const transactionId = uuidv4();
-    const token = cardToken(number);
 
     const card = cardValidator(number);
     const { card_type: cardType, valid } = card.getCardDetails();
@@ -78,7 +66,6 @@ module.exports.charge = async request => {
     span.setAttributes({
       'demo.payment.card_type': cardType,
       'demo.payment.card_valid': valid,
-      'demo.payment.card_token': token,
       'demo.user_context.loyalty_level': loyalty_level,
       ...(emitRawPii && {
         'demo.payment.card_number': number,
@@ -111,7 +98,7 @@ module.exports.charge = async request => {
     }
 
     const { units, nanos, currencyCode } = request.amount;
-    logger.info({ transactionId, cardType, lastFourDigits, cardToken: token, amount: { units, nanos, currencyCode }, loyalty_level }, 'Transaction complete.');
+    logger.info({ transactionId, cardType, lastFourDigits, amount: { units, nanos, currencyCode }, loyalty_level }, 'Transaction complete.');
     transactionsCounter.add(1, { 'demo.payment.currency': currencyCode });
 
     return { transactionId };
