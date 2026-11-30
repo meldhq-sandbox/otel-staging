@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -13,9 +14,11 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/open-telemetry/opentelemetry-demo/src/checkout/genproto/oteldemo"
 )
@@ -125,5 +128,47 @@ func TestServerStartupAndGracefulStop(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("server did not exit after GracefulStop")
+	}
+}
+
+type scriptedPayment struct {
+	pb.PaymentServiceClient
+	errs  []error
+	calls int
+}
+
+func (p *scriptedPayment) Charge(ctx context.Context, in *pb.ChargeRequest, opts ...grpc.CallOption) (*pb.ChargeResponse, error) {
+	p.calls++
+	if _, ok := ctx.Deadline(); !ok {
+		return nil, fmt.Errorf("charge has no deadline")
+	}
+	if p.calls <= len(p.errs) && p.errs[p.calls-1] != nil {
+		return nil, p.errs[p.calls-1]
+	}
+	return &pb.ChargeResponse{TransactionId: fmt.Sprintf("tx-%d", p.calls)}, nil
+}
+
+func TestChargeCardRetriesATimedOutCharge(t *testing.T) {
+	logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	payment := &scriptedPayment{errs: []error{status.Error(codes.DeadlineExceeded, "slow"), status.Error(codes.Unavailable, "down")}}
+	cs := &checkout{paymentSvcClient: payment}
+	tx, err := cs.chargeCard(context.Background(), &pb.Money{CurrencyCode: "USD", Units: 10}, &pb.CreditCardInfo{})
+	if err != nil || tx != "tx-3" || payment.calls != 3 {
+		t.Fatalf("chargeCard() = %q, %v after %d calls; want tx-3 after 3", tx, err, payment.calls)
+	}
+}
+
+func TestChargeCardGivesUpAfterThreeTriesAndNeverRetriesADecline(t *testing.T) {
+	logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	slow := status.Error(codes.DeadlineExceeded, "slow")
+	payment := &scriptedPayment{errs: []error{slow, slow, slow, slow}}
+	cs := &checkout{paymentSvcClient: payment}
+	if _, err := cs.chargeCard(context.Background(), &pb.Money{}, &pb.CreditCardInfo{}); err == nil || payment.calls != paymentAttempts {
+		t.Fatalf("chargeCard() err = %v after %d calls; want an error after %d", err, payment.calls, paymentAttempts)
+	}
+	declined := &scriptedPayment{errs: []error{status.Error(codes.Unknown, "Credit card info is invalid.")}}
+	cs = &checkout{paymentSvcClient: declined}
+	if _, err := cs.chargeCard(context.Background(), &pb.Money{}, &pb.CreditCardInfo{}); err == nil || declined.calls != 1 {
+		t.Fatalf("a declined card was tried %d times, want 1", declined.calls)
 	}
 }

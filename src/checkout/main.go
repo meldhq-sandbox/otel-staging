@@ -76,6 +76,15 @@ var (
 
 const emailRequestTimeout = time.Second
 
+// Payment answers in a few milliseconds; a charge that takes longer than paymentTryTimeout is stuck, so it is tried
+// again, up to paymentAttempts times in all. Only timeouts and an unreachable payment service are retried: a declined
+// card is never charged twice.
+const (
+	paymentAttempts   = 3
+	paymentTryTimeout = 500 * time.Millisecond
+	paymentRetryDelay = 100 * time.Millisecond
+)
+
 func initResource() *sdkresource.Resource {
 	initResourcesOnce.Do(func() {
 		extraResources, _ := sdkresource.New(
@@ -617,14 +626,36 @@ func (cs *checkout) chargeCard(ctx context.Context, amount *pb.Money, paymentInf
 		paymentService = pb.NewPaymentServiceClient(c)
 	}
 
-	paymentResp, err := paymentService.Charge(ctx, &pb.ChargeRequest{
+	request := &pb.ChargeRequest{
 		Amount:     amount,
 		CreditCard: paymentInfo,
-	})
-	if err != nil {
-		return "", fmt.Errorf("could not charge the card: %w", err)
 	}
-	return paymentResp.GetTransactionId(), nil
+	for attempt := 1; ; attempt++ {
+		tryCtx, cancel := context.WithTimeout(ctx, paymentTryTimeout)
+		paymentResp, err := paymentService.Charge(tryCtx, request)
+		cancel()
+		if err == nil {
+			return paymentResp.GetTransactionId(), nil
+		}
+		if attempt == paymentAttempts || ctx.Err() != nil || !retryableCharge(err) {
+			return "", fmt.Errorf("could not charge the card: %w", err)
+		}
+		logger.Warn("payment charge failed, retrying", "attempt", attempt, "error", err.Error())
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("could not charge the card: %w", err)
+		case <-time.After(time.Duration(attempt) * paymentRetryDelay):
+		}
+	}
+}
+
+// retryableCharge says whether a failed charge is worth trying again: it timed out or payment was unreachable.
+func retryableCharge(err error) bool {
+	switch status.Code(err) {
+	case codes.DeadlineExceeded, codes.Unavailable:
+		return true
+	}
+	return false
 }
 
 func (cs *checkout) sendOrderConfirmation(ctx context.Context, email string, order *pb.OrderResult) error {
