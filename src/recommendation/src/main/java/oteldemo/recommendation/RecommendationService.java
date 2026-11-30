@@ -15,6 +15,8 @@ import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.context.Scope;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -27,6 +29,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import oteldemo.Demo.Empty;
+import oteldemo.Demo.GetProductRequest;
 import oteldemo.Demo.ListRecommendationsRequest;
 import oteldemo.Demo.ListRecommendationsResponse;
 import oteldemo.Demo.Product;
@@ -50,6 +53,7 @@ public class RecommendationService extends RecommendationServiceGrpc.Recommendat
   private final Tracer tracer;
   private final LongCounter recommendations;
   private final long catalogTimeoutMillis;
+  private final ProductCache productCache;
 
   private final List<String> cachedIds = new ArrayList<>();
   private boolean firstRun = true;
@@ -58,13 +62,21 @@ public class RecommendationService extends RecommendationServiceGrpc.Recommendat
       ProductCatalogServiceBlockingStub productCatalog,
       Client featureFlags,
       OpenTelemetry openTelemetry,
-      @Value("${recommendation.catalog-timeout-ms:2000}") long catalogTimeoutMillis) {
+      @Value("${recommendation.catalog-timeout-ms:2000}") long catalogTimeoutMillis,
+      @Value("${recommendation.product-cache-ttl:10m}") Duration productCacheTtl) {
     if (catalogTimeoutMillis <= 0) {
       throw new IllegalArgumentException("recommendation.catalog-timeout-ms must be positive");
+    }
+    if (productCacheTtl.isNegative()) {
+      throw new IllegalArgumentException("recommendation.product-cache-ttl must not be negative");
     }
     this.productCatalog = productCatalog;
     this.catalogTimeoutMillis = catalogTimeoutMillis;
     this.featureFlags = featureFlags;
+    this.productCache =
+        productCacheTtl.isZero()
+            ? null
+            : new ProductCache(productCacheTtl, Clock.systemUTC(), this::fetchProductIds, this::fetchProduct);
     this.tracer = openTelemetry.getTracer("recommendation");
     this.recommendations =
         openTelemetry
@@ -98,7 +110,7 @@ public class RecommendationService extends RecommendationServiceGrpc.Recommendat
         products = getProductsFromLeakyCache(span);
       } else {
         span.setAttribute("demo.feature_flag.recommendation_cache", false);
-        List<String> fresh = fetchProductIds();
+        List<String> fresh = productCache == null ? fetchProductIds() : cachedProductIds();
         products = new Products(fresh.size(), new HashSet<>(fresh));
       }
       span.setAttribute("demo.product.count", products.count());
@@ -163,6 +175,18 @@ public class RecommendationService extends RecommendationServiceGrpc.Recommendat
         .listProducts(Empty.getDefaultInstance()).getProductsList().stream()
         .map(Product::getId)
         .toList();
+  }
+
+  private List<String> cachedProductIds() {
+    return productCache.getProducts().stream()
+        .filter(product -> !product.getName().isBlank())
+        .map(Product::getId)
+        .toList();
+  }
+
+  private Product fetchProduct(String id) {
+    return productCatalog.withDeadlineAfter(catalogTimeoutMillis, TimeUnit.MILLISECONDS)
+        .getProduct(GetProductRequest.newBuilder().setId(id).build());
   }
 
   private record Products(int count, Set<String> unique) {}

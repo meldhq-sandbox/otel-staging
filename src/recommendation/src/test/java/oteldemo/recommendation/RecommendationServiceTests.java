@@ -52,7 +52,12 @@ import oteldemo.ProductCatalogServiceGrpc;
 import oteldemo.RecommendationServiceGrpc;
 
 @SpringBootTest(
-    properties = {"otel.traces.exporter=none", "otel.metrics.exporter=none", "otel.logs.exporter=none"})
+    properties = {
+      "otel.traces.exporter=none",
+      "otel.metrics.exporter=none",
+      "otel.logs.exporter=none",
+      "recommendation.product-cache-ttl=0s"
+    })
 @AutoConfigureTestGrpcTransport
 class RecommendationServiceTests {
 
