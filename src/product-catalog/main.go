@@ -23,7 +23,7 @@ import (
 	"syscall"
 	"time"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 	"go.opentelemetry.io/contrib/bridges/otelslog"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc/filters"
@@ -301,6 +301,64 @@ func getProductFromDB(ctx context.Context, productID string) (*pb.Product, error
 	return scanProduct(rows)
 }
 
+// getRelatedProductsFromDB returns up to limit other products that share a category with product.
+func getRelatedProductsFromDB(ctx context.Context, product *pb.Product, limit int) ([]*pb.Product, error) {
+	if len(product.Categories) == 0 {
+		return nil, nil
+	}
+	if db == nil {
+		return nil, fmt.Errorf("database connection not initialized")
+	}
+
+	rows, err := db.QueryContext(ctx, `
+		SELECT p.id, p.name, p.description, p.picture,
+		       p.price_currency_code, p.price_units, p.price_nanos, p.categories
+		FROM catalog.products p
+		WHERE p.id <> $1
+		  AND string_to_array(replace(p.categories, ' ', ''), ',') && $2::text[]
+		ORDER BY p.id
+	`, product.Id, pq.Array(product.Categories))
+	if err != nil {
+		return nil, fmt.Errorf("failed to query related products: %w", err)
+	}
+
+	var related []*pb.Product
+	for rows.Next() {
+		other, err := scanProduct(rows)
+		if err != nil {
+			return nil, err
+		}
+		related = append(related, other)
+		if len(related) == limit {
+			return related, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating related product rows: %w", err)
+	}
+	return related, nil
+}
+
+// cacheRelatedProducts loads the products that share a category with product into the cache.
+// Shoppers who open a product usually open another one from the same category next.
+func (p *productCatalog) cacheRelatedProducts(ctx context.Context, product *pb.Product) {
+	related, err := getRelatedProductsFromDB(context.WithoutCancel(ctx), product, relatedProductLimit)
+	if err != nil {
+		logger.WarnContext(ctx, "failed to load related products",
+			slog.String("demo.product.id", product.Id),
+			slog.Any("error", err),
+		)
+		return
+	}
+	for _, other := range related {
+		if cached, ok := productCache.Load(other.Id); ok && time.Now().Before(cached.(cachedProduct).expires) {
+			continue
+		}
+		productCache.Store(other.Id, cachedProduct{product: other, expires: time.Now().Add(productCacheTTL)})
+	}
+	trace.SpanFromContext(ctx).SetAttributes(attribute.Int("demo.product.related.count", len(related)))
+}
+
 func scanProduct(rows *sql.Rows) (*pb.Product, error) {
 	var id, name, description, picture, currencyCode, categoriesStr string
 	var units int64
@@ -450,6 +508,7 @@ func (p *productCatalog) GetProduct(ctx context.Context, req *pb.GetProductReque
 	}
 
 	productCache.Store(req.Id, cachedProduct{product: found, expires: time.Now().Add(productCacheTTL)})
+	p.cacheRelatedProducts(ctx, found)
 	span.AddEvent("Product Found")
 	span.SetAttributes(
 		attribute.String("demo.product.id", req.Id),
@@ -495,6 +554,9 @@ const slowQueryThreshold = time.Second
 
 // Product pages, carts and checkout look up the same few products many times a second; prices change rarely.
 const productCacheTTL = 2 * time.Minute
+
+// Number of products from the same category loaded into the cache along with a product.
+const relatedProductLimit = 3
 
 type cachedProduct struct {
 	product *pb.Product

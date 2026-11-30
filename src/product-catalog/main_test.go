@@ -172,7 +172,10 @@ type productConn struct{ queries *int }
 func (productConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unexpected prepare") }
 func (productConn) Close() error                        { return nil }
 func (productConn) Begin() (driver.Tx, error)           { return nil, errors.New("unexpected transaction") }
-func (c productConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+func (c productConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	if strings.Contains(query, "&&") {
+		return emptyRows{}, nil
+	}
 	*c.queries++
 	return &productRows{}, nil
 }
@@ -215,4 +218,117 @@ func TestGetProductServesRepeatLookupsFromCache(t *testing.T) {
 	if queries != 1 {
 		t.Errorf("database queried %d times for 3 lookups, want 1", queries)
 	}
+}
+
+type relatedConnector struct{}
+
+func (relatedConnector) Connect(context.Context) (driver.Conn, error) { return relatedConn{}, nil }
+func (relatedConnector) Driver() driver.Driver                        { return testDriver{} }
+
+type relatedConn struct{}
+
+func (relatedConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unexpected prepare") }
+func (relatedConn) Close() error                        { return nil }
+func (relatedConn) Begin() (driver.Tx, error)           { return nil, errors.New("unexpected transaction") }
+func (relatedConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	return &relatedRows{}, nil
+}
+
+type relatedRows struct{ next int }
+
+func (*relatedRows) Columns() []string {
+	return []string{"id", "name", "description", "picture", "price_currency_code", "price_units", "price_nanos", "categories"}
+}
+func (*relatedRows) Close() error { return nil }
+func (r *relatedRows) Next(dest []driver.Value) error {
+	ids := []string{"RELATED001", "RELATED002", "RELATED003", "RELATED004"}
+	if r.next == len(ids) {
+		return io.EOF
+	}
+	copy(dest, []driver.Value{ids[r.next], "Related " + ids[r.next], "", "", "USD", int64(10), int64(0), "telescopes,accessories"})
+	r.next++
+	return nil
+}
+
+func TestGetRelatedProductsReturnsAtMostTheLimit(t *testing.T) {
+	oldDB := db
+	db = sql.OpenDB(relatedConnector{})
+	t.Cleanup(func() {
+		db.Close()
+		db = oldDB
+	})
+
+	product := &pb.Product{Id: "SOURCE0001", Categories: []string{"telescopes"}}
+	got, err := getRelatedProductsFromDB(context.Background(), product, 3)
+	if err != nil {
+		t.Fatalf("getRelatedProductsFromDB() error = %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("getRelatedProductsFromDB() returned %d products, want 3", len(got))
+	}
+	for i, id := range []string{"RELATED001", "RELATED002", "RELATED003"} {
+		if got[i].Id != id {
+			t.Errorf("related[%d] = %q, want %q", i, got[i].Id, id)
+		}
+	}
+}
+
+func TestGetRelatedProductsWithoutCategoriesSkipsTheQuery(t *testing.T) {
+	got, err := getRelatedProductsFromDB(context.Background(), &pb.Product{Id: "SOURCE0001"}, 3)
+	if err != nil || got != nil {
+		t.Fatalf("getRelatedProductsFromDB() = %v, %v; want nil, nil", got, err)
+	}
+}
+
+func TestGetProductCachesRelatedProducts(t *testing.T) {
+	queries := 0
+	oldDB := db
+	db = sql.OpenDB(relatedLookupConnector{queries: &queries})
+	t.Cleanup(func() {
+		db.Close()
+		db = oldDB
+		productCache.Delete("CACHED0001")
+		productCache.Delete("RELATED001")
+		productCache.Delete("RELATED002")
+		productCache.Delete("RELATED003")
+	})
+
+	p := &productCatalog{}
+	if _, err := p.GetProduct(context.Background(), &pb.GetProductRequest{Id: "CACHED0001"}); err != nil {
+		t.Fatalf("GetProduct() error = %v", err)
+	}
+	got, err := p.GetProduct(context.Background(), &pb.GetProductRequest{Id: "RELATED001"})
+	if err != nil {
+		t.Fatalf("GetProduct() error = %v", err)
+	}
+	if got.Name != "Related RELATED001" {
+		t.Errorf("GetProduct() name = %q", got.Name)
+	}
+	if queries != 2 {
+		t.Errorf("database ran %d queries, want 2 (the product and its related products)", queries)
+	}
+}
+
+type relatedLookupConnector struct{ queries *int }
+
+func (c relatedLookupConnector) Connect(context.Context) (driver.Conn, error) {
+	return relatedLookupConn{queries: c.queries}, nil
+}
+func (relatedLookupConnector) Driver() driver.Driver { return testDriver{} }
+
+type relatedLookupConn struct{ queries *int }
+
+func (relatedLookupConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("unexpected prepare")
+}
+func (relatedLookupConn) Close() error { return nil }
+func (relatedLookupConn) Begin() (driver.Tx, error) {
+	return nil, errors.New("unexpected transaction")
+}
+func (c relatedLookupConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	*c.queries++
+	if strings.Contains(query, "&&") {
+		return &relatedRows{}, nil
+	}
+	return &productRows{}, nil
 }
