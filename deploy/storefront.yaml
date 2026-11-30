@@ -1171,7 +1171,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
 spec:
   replicas: 1
-  revisionHistoryLimit: 10
+  revisionHistoryLimit: 3
   selector:
     matchLabels:
       opentelemetry.io/name: email
