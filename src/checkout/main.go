@@ -85,6 +85,16 @@ const (
 	paymentRetryDelay = 100 * time.Millisecond
 )
 
+// placeOrderTimeout bounds a checkout. Placing an order (cart, payment, shipping) takes about 25ms; the confirmation
+// email and the order event go out after it. 50ms leaves headroom while keeping one slow dependency from holding the
+// shopper's request open.
+const placeOrderTimeout = 50 * time.Millisecond
+
+// orderContext gives a checkout its time budget.
+func orderContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, placeOrderTimeout)
+}
+
 func initResource() *sdkresource.Resource {
 	initResourcesOnce.Do(func() {
 		extraResources, _ := sdkresource.New(
@@ -315,6 +325,8 @@ func (cs *checkout) Watch(req *healthpb.HealthCheckRequest, ws healthpb.Health_W
 
 func (cs *checkout) PlaceOrder(ctx context.Context, req *pb.PlaceOrderRequest) (*pb.PlaceOrderResponse, error) {
 	start := time.Now()
+	ctx, cancel := orderContext(ctx)
+	defer cancel()
 	span := trace.SpanFromContext(ctx)
 	span.SetAttributes(
 		attribute.String("user.id", req.UserId),
