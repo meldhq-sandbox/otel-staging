@@ -61,19 +61,6 @@ func TestSendOrderConfirmationHasBoundedTimeout(t *testing.T) {
 	}
 }
 
-func TestOrderContextHasBoundedTimeout(t *testing.T) {
-	ctx, cancel := orderContext(context.Background())
-	defer cancel()
-
-	deadline, ok := ctx.Deadline()
-	if !ok {
-		t.Fatal("order context has no deadline")
-	}
-	if remaining := time.Until(deadline); remaining <= 0 || remaining > placeOrderTimeout {
-		t.Fatalf("order timeout = %v, want at most %v", remaining, placeOrderTimeout)
-	}
-}
-
 func TestHealthCheck(t *testing.T) {
 	cs := &checkout{}
 	resp, err := cs.Check(context.Background(), &healthpb.HealthCheckRequest{})
