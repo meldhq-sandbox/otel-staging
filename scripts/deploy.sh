@@ -17,6 +17,8 @@ done
 if [ ${#failed[@]} -gt 0 ]; then
   echo "::error::Did not roll out: ${failed[*]}"
   kubectl -n "$namespace" get pods
+  kubectl -n "$namespace" describe resourcequota || true
+  kubectl -n "$namespace" get events --field-selector reason=FailedCreate --sort-by=.lastTimestamp | tail -10 || true
   exit 1
 fi
 if ! kubectl -n "$namespace" rollout status deployment/meld-reader --timeout=120s; then
