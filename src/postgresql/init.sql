@@ -109,3 +109,11 @@ GRANT USAGE ON SCHEMA accounting TO monitoring_user;
 -- Scope to non-PII tables only: shipping contains customer address data (street, city, state, country, zip)
 GRANT SELECT ON accounting."order" TO monitoring_user;
 GRANT SELECT ON accounting.orderitem TO monitoring_user;
+
+-- Meld's read-only login (the meld-read-logins Secret; meldhq-brain infra/teams/otel-staging.json read_logins). It
+-- reads every table and statistic and can write nothing: no write privilege anywhere, read-only by default.
+\getenv meld_read_password MELD_READ_DB_PASSWORD
+CREATE ROLE meld_read LOGIN PASSWORD :'meld_read_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+GRANT pg_read_all_data TO meld_read;
+GRANT pg_read_all_stats TO meld_read;
+ALTER ROLE meld_read SET default_transaction_read_only = on;

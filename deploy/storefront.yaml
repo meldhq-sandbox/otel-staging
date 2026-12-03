@@ -137,7 +137,7 @@ data:
     \ 'SolarFilter.jpg', 'USD', 69, 950000000, 'accessories,telescopes'),\n    ('HQTGWGPNH4', 'The Comet Book', 'A 16th-century treatise on comets, created anonymously in Flanders (now northern France)\
     \ and now held at the Universit\xE4tsbibliothek Kassel. Commonly known as The Comet Book (or Kometenbuch in German), its full title translates as \"Comets and their General and Particular Meanings,\
     \ According to Ptolome\xE9, Albumasar, Haly, Aliquind and other Astrologers\". The image is from https://publicdomainreview.org/collection/the-comet-book, made available by the Universit\xE4tsbibliothek\
-    \ Kassel under a CC-BY SA 4.0 license (https://creativecommons.org/licenses/by-sa/4.0/)', 'TheCometBook.jpg', 'USD', 0, 990000000, 'books');"
+    \ Kassel under a CC-BY SA 4.0 license (https://creativecommons.org/licenses/by-sa/4.0/)', 'TheCometBook.jpg', 'USD', 0, 990000000, 'books');\n\n-- Meld's read-only login (the meld-read-logins Secret; meldhq-brain infra/teams/otel-staging.json read_logins). It\n-- reads every table and statistic and can write nothing: no write privilege anywhere, read-only by default.\n\\getenv meld_read_password MELD_READ_DB_PASSWORD\nCREATE ROLE meld_read LOGIN PASSWORD :'meld_read_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;\nGRANT pg_read_all_data TO meld_read;\nGRANT pg_read_all_stats TO meld_read;\nALTER ROLE meld_read SET default_transaction_read_only = on;\n"
 ---
 apiVersion: v1
 kind: Service
@@ -888,6 +888,11 @@ spec:
             secretKeyRef:
               name: astronomy-db-credentials
               key: monitoring-password
+        - name: MELD_READ_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: meld-read-logins
+              key: astronomy-db-password
         resources:
           limits:
             cpu: 100m
@@ -2357,10 +2362,22 @@ spec:
       - name: valkey-cart
         image: ghcr.io/valkey-io/valkey:9.0.4-alpine3.23
         imagePullPolicy: IfNotPresent
+        # The cart keeps the default user as before. meld_read (the meld-read-logins Secret) may run read commands
+        # only: +@read, and ping and hello to connect.
+        command:
+        - sh
+        - -c
+        - exec valkey-server --user default on nopass '~*' '&*' '+@all' --user meld_read on ">$MELD_READ_VALKEY_PASSWORD"
+          '~*' '&*' '-@all' '+@read' '+ping' '+hello'
         ports:
         - containerPort: 6379
           name: valkey-cart
-        env: []
+        env:
+        - name: MELD_READ_VALKEY_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: meld-read-logins
+              key: valkey-cart-password
         resources:
           limits:
             cpu: 100m
