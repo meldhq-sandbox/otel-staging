@@ -3,7 +3,7 @@
 # simulated shoppers without a browser place about an order a minute, enough for monitors on a share of requests.
 # The box is burstable: it runs at most 40% of its 4 CPUs once its credit is spent.
 # Telemetry goes to Datadog and to Prometheus, Loki and Jaeger in the staging-telemetry namespace (meldhq-brain
-# infra/evaluation/telemetry); the chart's bundled backends are off. The collector is required, not optional:
+# infra/evaluation/staging-telemetry); the chart's bundled backends are off. The collector is required, not optional:
 # without it quote stalls on its telemetry export and every checkout fails at shipping.
 # Where deploy/storefront.yaml and deploy/cluster.yaml came from, kept to regenerate them on a chart upgrade:
 #   helm template otel-demo opentelemetry-demo --version 0.42.8 -n otel-demo \
