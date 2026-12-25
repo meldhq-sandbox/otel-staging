@@ -2,7 +2,8 @@
 # (1.5 CPU requested, 2.8 CPU limits, 4 GiB): no AI agent, chatbot or mcp, no fraud-detection or accounting. Five
 # simulated shoppers without a browser place about an order a minute, enough for monitors on a share of requests.
 # The box is burstable: it runs at most 40% of its 4 CPUs once its credit is spent.
-# Datadog is the only backend (like a customer); bundled backends are off. The collector is required, not optional:
+# Telemetry goes to Datadog and to Prometheus, Loki and Jaeger in the staging-telemetry namespace (meldhq-brain
+# infra/evaluation/telemetry); the chart's bundled backends are off. The collector is required, not optional:
 # without it quote stalls on its telemetry export and every checkout fails at shipping.
 # Where deploy/storefront.yaml and deploy/cluster.yaml came from, kept to regenerate them on a chart upgrade:
 #   helm template otel-demo opentelemetry-demo --version 0.42.8 -n otel-demo \
@@ -71,6 +72,17 @@ opentelemetry-collector:
         api:
           key: ${env:DD_API_KEY}
           site: datadoghq.com
+      otlp_grpc/jaeger: &own
+        endpoint: jaeger.staging-telemetry:4317
+        retry_on_failure: {max_elapsed_time: 60s}
+        sending_queue: {batch: {}}
+        tls: {insecure: true}
+      otlp_http/prometheus:
+        <<: *own
+        endpoint: http://prometheus.staging-telemetry:9090/api/v1/otlp
+      otlp_http/loki:
+        <<: *own
+        endpoint: http://loki.staging-telemetry:3100/otlp
     connectors:
       datadog/connector: {}
     processors:
@@ -88,15 +100,19 @@ opentelemetry-collector:
         traces:
           receivers: [otlp]
           processors: [memory_limiter, resource_detection, resource, resource/env, transform/sanitize_spans, transform/redact_sensitive_data, redaction]
-          exporters: [datadog, datadog/connector]
+          exporters: [datadog, datadog/connector, otlp_grpc/jaeger, span_metrics]
         metrics:
           receivers: [otlp, datadog/connector]
           processors: [memory_limiter, resource_detection, resource, resource/env]
           exporters: [datadog]
+        metrics/prometheus:
+          receivers: [otlp, span_metrics]
+          processors: [memory_limiter, resource_detection, resource, resource/env]
+          exporters: [otlp_http/prometheus]
         logs:
           receivers: [otlp]
           processors: [memory_limiter, resource_detection, resource, resource/env, transform/sanitize_logs]
-          exporters: [datadog]
+          exporters: [datadog, otlp_http/loki]
         profiles:
           receivers: [otlp]
           processors: [memory_limiter]
