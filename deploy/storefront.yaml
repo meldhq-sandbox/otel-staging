@@ -151,6 +151,9 @@ data:
         - action: upsert
           key: deployment.environment.name
           value: otel-demo
+        - action: insert
+          key: k8s.namespace.name
+          value: otel-demo
       resource_detection:
         detectors:
         - env
@@ -895,7 +898,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: bc2e412e041a9a45da2a96cb2acdc1d32207cdaf4ae4a75a05fa3facd20e59ba
+        checksum/config: d6692bb257d705bcb415a0fa58b860feee312da15da9722f5e8b23cbdf1d85c4
       labels:
         app.kubernetes.io/name: opentelemetry-collector
         app.kubernetes.io/instance: otel-demo
@@ -2226,6 +2229,8 @@ spec:
           value: '8013'
         - name: OTEL_EXPORTER_OTLP_ENDPOINT
           value: http://$(OTEL_COLLECTOR_NAME):4317
+        - name: NODE_OPTIONS
+          value: --require @opentelemetry/auto-instrumentations-node/register
         - name: IPV6_ENABLED
           value: 'false'
         - name: OTEL_EXPORTER_OTLP_PROTOCOL
@@ -2235,10 +2240,10 @@ spec:
         resources:
           limits:
             cpu: 100m
-            memory: 140Mi
+            memory: 256Mi
           requests:
             cpu: 20m
-            memory: 90Mi
+            memory: 140Mi
         securityContext:
           runAsGroup: 1000
           runAsNonRoot: true
