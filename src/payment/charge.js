@@ -18,6 +18,10 @@ const transactionsCounter = meter.createCounter('demo.payment.transactions', {
 
 const LOYALTY_LEVEL = ['platinum', 'gold', 'silver', 'bronze'];
 
+// Issuers print expiry dates at most 150 months (12.5 years) ahead. A later date is a mistyped year, and sending it on
+// only fails at the card network with a less useful error.
+const MAX_EXPIRY_MONTHS_AHEAD = 150;
+
 /** Return random element from given array */
 function random(arr) {
   const index = Math.floor(Math.random() * arr.length);
@@ -83,6 +87,10 @@ module.exports.charge = async request => {
 
     if ((currentYear * 12 + currentMonth) > (year * 12 + month)) {
       throw new Error(`The credit card (ending ${lastFourDigits}) expired on ${month}/${year}.`);
+    }
+
+    if ((year * 12 + month) - (currentYear * 12 + currentMonth) > MAX_EXPIRY_MONTHS_AHEAD) {
+      throw new Error(`The credit card (ending ${lastFourDigits}) has an invalid expiration date.`);
     }
 
     // Do not charge synthetic requests.
