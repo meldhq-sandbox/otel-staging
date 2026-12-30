@@ -2498,7 +2498,7 @@ spec:
           value: service.version=3.1.0,service.criticality=medium
         resources:
           limits:
-            cpu: 100m
+            cpu: 150m
             memory: 192Mi
           requests:
             cpu: 20m
